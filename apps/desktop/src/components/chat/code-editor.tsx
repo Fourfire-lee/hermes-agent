@@ -9,6 +9,7 @@ import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
+import { useCodeEditorSearch } from './code-editor-find-panel'
 import { keepLineEndings } from './code-editor-line-endings'
 import { githubEditorTheme } from './code-editor-theme'
 
@@ -174,7 +175,8 @@ const FRAMED_THEME = EditorView.theme({
 })
 
 // A deliberately small CodeMirror 6 surface for *spot edits* — not an IDE: line
-// numbers, history, selection, bracket matching, syntax highlighting. No fold
+// numbers, history, selection, bracket matching, syntax highlighting, and find /
+// replace on request (code-editor-find-panel.tsx). No fold
 // gutter, autocomplete, or active-line chrome, so it reads like the preview it
 // replaces. It owns its own buffer; the parent tracks dirty via `onChange` and
 // resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save; Esc cancels; the app's
@@ -209,12 +211,15 @@ export function CodeEditor({
   const onFormatJsonErrorRef = useRef(onFormatJsonError)
   const onSaveRef = useRef(onSave)
   const formatJsonRef = useRef(formatJson)
+  const filePathRef = useRef(filePath)
+  const search = useCodeEditorSearch(viewRef, disabled)
   onCancelRef.current = onCancel
   onChangeRef.current = onChange
   onCursorChangeRef.current = onCursorChange
   onFormatJsonErrorRef.current = onFormatJsonError
   onSaveRef.current = onSave
   formatJsonRef.current = formatJson
+  filePathRef.current = filePath
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -254,6 +259,8 @@ export function CodeEditor({
         drawSelection(),
         indentOnInput(),
         bracketMatching(),
+        search.extension(),
+        EditorView.contentAttributes.of(() => ({ 'aria-label': baseName(filePathRef.current) })),
         keymap.of([
           ...defaultKeymap,
           ...historyKeymap,
@@ -391,7 +398,11 @@ export function CodeEditor({
   }, [disabled])
 
   if (!framed) {
-    return <div className={cn('h-full min-h-0 overflow-hidden', className)} ref={hostRef} />
+    return (
+      <div className={cn('h-full min-h-0 overflow-hidden', className)} ref={hostRef}>
+        {search.panel}
+      </div>
+    )
   }
 
   // Border on the shell only — inner body matches preview-file / DetailPane:
@@ -407,7 +418,9 @@ export function CodeEditor({
           DOM entirely, so its `.cm-content { padding: 0 }` can't fight it. This
           is why every prior attempt (Tailwind on .cm-content, scroller padding)
           lost: they targeted CM-owned nodes. This div isn't one. */}
-      <div className="min-h-0 flex-1 overflow-hidden p-2" ref={hostRef} />
+      <div className="min-h-0 flex-1 overflow-hidden p-2" ref={hostRef}>
+        {search.panel}
+      </div>
     </div>
   )
 }

@@ -38,7 +38,14 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import {
+  actionAllowedInInput,
+  codeEditorClaimsCombo,
+  comboFromEvent,
+  IS_MAC,
+  isEditableTarget,
+  isFocusWithin
+} from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
   composerFocusSoftTypeChar,
@@ -143,6 +150,10 @@ import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  if (codeEditorClaimsCombo(event.target, combo)) {
     return true
   }
 
@@ -603,6 +614,24 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.
     return window.hermesDesktop?.onOpenFindBarRequested?.(() => {
+      const focused = document.activeElement
+
+      // A file editor finds in its own file: hand it the key it never received.
+      if (focused && codeEditorClaimsCombo(focused, 'mod+f')) {
+        focused.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            code: 'KeyF',
+            ctrlKey: !IS_MAC,
+            key: 'f',
+            metaKey: IS_MAC
+          })
+        )
+
+        return
+      }
+
       handlersRef.current['view.findInPage']?.()
     })
   }, [])
