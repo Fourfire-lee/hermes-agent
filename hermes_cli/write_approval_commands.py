@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional
 
-from approval import write_approval as wa
+from approval import staged_targets, write_approval as wa
 
 
 def _fmt_state(subsystem: str) -> str:
@@ -204,7 +204,8 @@ def _apply_one(subsystem: str, rec, memory_store):
                 if pending := _pending_destination_write(dest, rec["id"]):
                     return False, (f"Kept the source skill. Review pending write {pending} to '{dest}', "
                                    "then verify it covers the source before approving deletion."), {}
-            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground")))
+            result = staged_targets.replay(
+                rec, lambda: json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground"))))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}

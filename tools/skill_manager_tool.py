@@ -799,6 +799,9 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    # health: allow PLC0415 -- approval is loaded only for a write that waits, as above
+    from approval.staged_targets import snapshot
+    payload["targets"] = snapshot(payload)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
