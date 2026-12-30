@@ -1,4 +1,4 @@
-"""A held skill write is approved only onto the content it was written against."""
+"""A held skill write is approved only onto the content it was written against, and is checked before it is held."""
 
 import json
 from pathlib import Path
@@ -100,6 +100,35 @@ def test_writes_held_one_after_the_other_are_approved_in_that_order(skill):
     assert saved["SKILL.md"].endswith("Three.\n") and saved["references/a.md"] == "b\n"
 
 
+@pytest.mark.parametrize("first, second", [("demo", "shown"), ("shown", "demo"), ("tools/demo", "demo")])
+def test_held_writes_that_name_one_skill_differently_are_approved_in_order(skill, first, second):
+    folder = skill.parent / "tools" / "demo"
+    folder.parent.mkdir()
+    skill.rename(folder)
+    (folder / "SKILL.md").write_text(BODY.replace("name: demo", "name: shown"), encoding="utf-8")
+    op = {"action": "write_file", "file_path": "references/notes.md"}
+    for name, text in ((first, "one\n"), (second, "two\n")):
+        assert _by_subagent({**op, "name": name, "file_content": text})["staged"]
+    assert _review("approve", "all").startswith("Approved 2 ")
+    assert _files(folder)["references/notes.md"] == "two\n"
+
+
+def test_a_skill_created_under_another_display_name_can_be_rewritten_by_it_in_order(skill):
+    create = {"name": "fresh", "action": "create", "content": BODY.replace("name: demo", "name: shown")}
+    for op in (create, {"name": "shown", **WRITES["rewrite"]}):
+        assert _by_subagent(op)["staged"]
+    assert _review("approve", "all").startswith("Approved 2 ")
+
+
+def test_a_stale_write_stays_refused_after_another_write_to_the_skill_is_approved(skill):
+    patch = _by_subagent({"name": "demo", **WRITES["patch"]})["pending_id"]
+    stale = _by_subagent({"name": "demo", **WRITES["write_file"]})["pending_id"]
+    (skill / "references" / "notes.md").write_text("by hand\n", encoding="utf-8")
+    assert _review("approve", patch).startswith("Approved 1 ")
+    assert _review("approve", stale).startswith("Approved 0 ")
+    assert _files(skill)["references/notes.md"] == "by hand\n"
+
+
 def test_an_older_held_write_does_not_replace_a_newer_approved_one(skill):
     op = {"name": "demo", "action": "write_file", "file_path": "references/notes.md"}
     older, newer = (_by_subagent({**op, "file_content": text})["pending_id"] for text in ("older\n", "newer\n"))
@@ -120,5 +149,44 @@ def test_an_outside_edit_between_two_approvals_still_stops_the_second(skill):
 def test_a_write_held_by_an_older_version_can_still_be_approved(skill):
     record = wa.stage_write("skills", {"name": "demo", **WRITES["write_file"]}, summary="s", origin="foreground")
     (skill / "references" / "notes.md").write_text("newer notes\n", encoding="utf-8")
+    later = _by_subagent({"name": "demo", **WRITES["write_file"], "file_content": "later\n"})["pending_id"]
     assert _review("approve", record["id"]).startswith("Approved 1 ")
     assert _files(skill)["references/notes.md"] == "from the subagent\n"
+    assert _review("approve", later).startswith("Approved 1 ")
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["batch", "flat"])
+@pytest.mark.parametrize("op, reason", [
+    ({"action": "create", "name": "fresh", "content": "no frontmatter\n"}, "frontmatter"),
+    ({"action": "create", "name": "Bad Name", "content": HEAD}, "Invalid skill name"),
+    ({"action": "create", "name": "fresh", "content": HEAD + "x", "category": "a/b"}, "Invalid category"),
+    ({"action": "create", "name": "fresh", "content": HEAD.replace("Probe.", "long " * 60) + "x"}, "Description is"),
+    ({"action": "patch", "name": "demo", "content": HEAD.replace("# Demo\n", "")}, "content after the frontmatter"),
+    ({"action": "patch", "name": "demo", "old_string": "Keep"}, "new_string is required"),
+    ({"action": "patch", "name": "demo", "old_string": "Keep", "new_string": "Keep"}, "identical"),
+    ({"action": "delete", "name": "demo", "absorbed_into": "demo"}, "cannot equal"),
+    ({"action": "write_file", "name": "demo", "file_path": "../out.md", "file_content": "x"}, "traversal"),
+    ({"action": "write_file", "name": "demo", "file_path": "references/big.md", "file_content": "x" * 100_001}, "limit"),
+    ({"action": "remove_file", "name": "demo", "file_path": "other/a.md"}, "must be under one of"),
+    ({"action": "write_file", "name": "demo", "file_path": "references/a.md", "file_content": 7}, "must be a string"),
+], ids=lambda value: value["action"] if isinstance(value, dict) else "")
+def test_a_write_that_could_never_be_approved_is_refused_to_the_subagent(skill, op, reason, flat):
+    result = _by_subagent(op, flat=flat)
+    assert result["success"] is False and reason in result["error"], result
+    assert wa.list_pending("skills") == []
+
+
+def test_a_delete_with_a_stray_file_path_is_still_held(skill):
+    assert _by_subagent({"name": "demo", "action": "delete", "file_path": "other/a.md"}, flat=True)["staged"]
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["batch", "flat"])
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), OSError()], ids=["message", "bare"])
+def test_a_write_that_could_not_be_stored_is_reported_as_lost(skill, monkeypatch, flat, error):
+    def full_disk(*_args, **_kwargs):
+        raise error
+    monkeypatch.setattr(wa, "atomic_json_write", full_disk)
+    result = _by_subagent({"name": "demo", **WRITES["write_file"]}, flat=flat)
+    assert result["success"] is False and "Nothing was saved" in result["error"], result
+    assert "pending_id" not in result
+    assert _files(skill)["references/notes.md"] == "first notes\n"
